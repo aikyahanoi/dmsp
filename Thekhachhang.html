@@ -2678,19 +2678,16 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
 
   const button = document.activeElement;
   if (button && button.tagName === "BUTTON") button.disabled = true;
-
   let cloneWrap = null;
 
   try {
     cloneWrap = document.createElement("div");
-    // Tránh vùng render nằm quá xa viewport trên trình duyệt mobile.
-    // Bản clone đặt ở đầu document, ngoài luồng nội dung và không làm nhảy trang.
     cloneWrap.style.cssText = [
-      "position:absolute", "left:0", "top:0", "z-index:-1",
-      "background:#fff", "padding:18px", "width:max-content",
+      "position:absolute", "left:0", "top:0", "z-index:99999",
+      "background:#fff", "padding:18px", "width:auto",
       "max-width:none", "overflow:visible", "color:#263746",
       "font-family:Arial,sans-serif", "box-sizing:border-box",
-      "pointer-events:none"
+      "contain:layout style"
     ].join(";");
 
     const title = document.createElement("div");
@@ -2706,13 +2703,28 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
     }
 
     const clone = sourceTable.cloneNode(true);
-    clone.style.width = "max-content";
+    clone.style.width = "auto";
     clone.style.minWidth = "0";
     clone.style.maxWidth = "none";
     clone.style.tableLayout = "auto";
     clone.style.borderCollapse = "collapse";
     clone.style.overflow = "visible";
 
+    // Reset layout-affecting styles copied from sticky/scrolling table on screen.
+    clone.querySelectorAll("th,td").forEach(cell => {
+      cell.style.position = "static";
+      cell.style.left = "auto";
+      cell.style.top = "auto";
+      cell.style.width = "auto";
+      cell.style.minWidth = "0";
+      cell.style.maxWidth = "none";
+      cell.style.maxHeight = "none";
+      cell.style.visibility = "visible";
+      cell.style.transform = "none";
+      cell.style.whiteSpace = "normal";
+      cell.style.overflow = "visible";
+      cell.style.boxSizing = "border-box";
+    });
     clone.querySelectorAll("*").forEach(el => {
       el.style.position = "static";
       el.style.left = "auto";
@@ -2721,181 +2733,42 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
       el.style.maxWidth = "none";
       el.style.visibility = "visible";
       el.style.transform = "none";
-      el.style.boxSizing = "border-box";
     });
 
     cloneWrap.appendChild(clone);
     document.body.appendChild(cloneWrap);
 
-    // Đo nội dung từng cột trên bản sao, không tác động bảng đang hiển thị.
+    // Đợi font và layout ổn định, đặc biệt trên điện thoại.
+    if (document.fonts?.ready) await document.fonts.ready;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
-    const rows = Array.from(clone.rows || []);
-    const columnCount = Math.max(0, ...rows.map(row => row.cells.length));
-    const canvasMeasure = document.createElement("canvas");
-    const ctx = canvasMeasure.getContext("2d");
-    const widths = Array(columnCount).fill(0);
+    // Lấy kích thước thực tế sau khi trình duyệt đã layout xong; không dùng
+    // scrollHeight của wrapper off-screen làm chiều cao ảnh (dễ thiếu dòng trên mobile).
+    const bounds = cloneWrap.getBoundingClientRect();
+    const captureWidth = Math.ceil(Math.max(bounds.width, cloneWrap.scrollWidth));
+    const captureHeight = Math.ceil(Math.max(bounds.height, cloneWrap.scrollHeight));
+    if (!captureWidth || !captureHeight) throw new Error("Kích thước bảng chụp không hợp lệ");
 
-    rows.forEach(row => {
-      Array.from(row.cells).forEach((cell, index) => {
-        const style = getComputedStyle(cell);
-        ctx.font = style.font && style.font !== ""
-          ? style.font
-          : `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-
-        const text = (cell.innerText || cell.textContent || "")
-          .replace(/\s+/g, " ")
-          .trim();
-
-        const textWidth = text
-          .split(" ")
-          .reduce((lineWidth, word) => Math.max(lineWidth, ctx.measureText(word).width), 0);
-
-        const padding = (parseFloat(style.paddingLeft) || 0) +
-                        (parseFloat(style.paddingRight) || 0);
-        const borders = (parseFloat(style.borderLeftWidth) || 0) +
-                        (parseFloat(style.borderRightWidth) || 0);
-        const contentWidth = Math.max(
-          ctx.measureText(text).width,
-          textWidth
-        ) + padding + borders + 4;
-
-        widths[index] = Math.max(widths[index], contentWidth);
-      });
+    const canvas = await html2canvas(cloneWrap, {
+      backgroundColor: "#FFFFFF",
+      scale: Math.min(2, window.devicePixelRatio || 1.5),
+      useCORS: true,
+      logging: false,
+      width: captureWidth,
+      height: captureHeight,
+      windowWidth: Math.max(document.documentElement.clientWidth, captureWidth),
+      windowHeight: Math.max(window.innerHeight, captureHeight),
+      scrollX: 0,
+      scrollY: 0
     });
 
-    // Giới hạn hợp lý cho cột tên để một nội dung quá dài không kéo giãn toàn ảnh.
-    const isDetail = clone.classList.contains("detail-table") ||
-                     sourceTable.classList.contains("detail-table");
-    const firstColumnMax = isDetail ? 360 : 420;
-
-    widths.forEach((width, index) => {
-      let fitted = Math.ceil(width);
-      if (index === 0) fitted = Math.min(Math.max(fitted, isDetail ? 150 : 220), firstColumnMax);
-      else fitted = Math.min(Math.max(fitted, 78), 190);
-
-      rows.forEach(row => {
-        const cell = row.cells[index];
-        if (!cell) return;
-        cell.style.width = `${fitted}px`;
-        cell.style.minWidth = `${fitted}px`;
-        cell.style.maxWidth = `${fitted}px`;
-        cell.style.whiteSpace = index === 0 ? "normal" : "nowrap";
-        cell.style.overflowWrap = index === 0 ? "anywhere" : "normal";
-      });
-    });
-
-    clone.style.width = "max-content";
-    cloneWrap.style.width = "max-content";
-
-    await new Promise(resolve => requestAnimationFrame(resolve));
-
-    // Chờ font/layout ổn định, đặc biệt trên Android/iOS.
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
-    }
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-
-    const captureWidth = Math.ceil(cloneWrap.scrollWidth || cloneWrap.getBoundingClientRect().width);
-    const captureHeight = Math.ceil(cloneWrap.scrollHeight || cloneWrap.getBoundingClientRect().height);
-    const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-                          window.matchMedia("(max-width: 768px)").matches;
-    // Giảm scale trên điện thoại để tránh giới hạn canvas/bộ nhớ, desktop vẫn giữ ảnh nét.
-    const captureScale = isMobileDevice
-      ? Math.min(1.25, window.devicePixelRatio || 1)
-      : Math.min(2, window.devicePixelRatio || 1.5);
-
-    // Chụp theo từng nhóm dòng để tránh canvas quá dài trên điện thoại.
-    const allRows = Array.from(clone.rows);
-    const headerRows = allRows.filter(row => row.closest("thead") || row.querySelector("th"));
-    const bodyRows = allRows.filter(row => !headerRows.includes(row));
-    const chunkSize = isMobileDevice ? 18 : 35;
-    const rowChunks = [];
-    if (bodyRows.length) {
-      for (let i = 0; i < bodyRows.length; i += chunkSize) {
-        rowChunks.push(bodyRows.slice(i, i + chunkSize));
+    canvas.toBlob(blob => {
+      if (!blob) {
+        alert("Không tạo được ảnh. Bảng có thể quá lớn; hãy thử lại.");
+        return;
       }
-    } else {
-      rowChunks.push([]);
-    }
-
-    const capturedChunks = [];
-    for (let chunkIndex = 0; chunkIndex < rowChunks.length; chunkIndex++) {
-      const chunkWrap = cloneWrap.cloneNode(false);
-      chunkWrap.style.cssText = cloneWrap.style.cssText;
-      chunkWrap.style.position = "absolute";
-      chunkWrap.style.left = "0";
-      chunkWrap.style.top = "0";
-      chunkWrap.style.visibility = "visible";
-
-      // Tiêu đề và metadata vẫn được đưa vào từng đoạn ảnh.
-      const chunkTitle = title.cloneNode(true);
-      chunkWrap.appendChild(chunkTitle);
-      if (metaText) chunkWrap.appendChild(cloneWrap.children[1].cloneNode(true));
-
-      const chunkTable = clone.cloneNode(false);
-      chunkTable.style.cssText = clone.style.cssText;
-      const headerClone = headerRows.map(row => row.cloneNode(true));
-      headerClone.forEach(row => chunkTable.appendChild(row));
-      rowChunks[chunkIndex].forEach(row => chunkTable.appendChild(row.cloneNode(true)));
-
-      chunkWrap.appendChild(chunkTable);
-      document.body.appendChild(chunkWrap);
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-
-      const chunkCanvas = await html2canvas(chunkWrap, {
-        backgroundColor: "#FFFFFF",
-        scale: captureScale,
-        useCORS: true,
-        logging: false,
-        width: Math.ceil(chunkWrap.scrollWidth),
-        height: Math.ceil(chunkWrap.scrollHeight),
-        windowWidth: Math.max(document.documentElement.clientWidth, chunkWrap.scrollWidth),
-        windowHeight: Math.max(window.innerHeight, chunkWrap.scrollHeight),
-        scrollX: 0,
-        scrollY: 0,
-        allowTaint: false,
-        foreignObjectRendering: false
-      });
-      capturedChunks.push(chunkCanvas);
-      chunkWrap.remove();
-    }
-
-    const totalHeight = capturedChunks.reduce((sum, canvas) => sum + canvas.height, 0);
-    const finalWidth = Math.max(...capturedChunks.map(canvas => canvas.width));
-    const maxSafePixels = 45_000_000;
-    const maxSafeHeight = 16000;
-
-    // Ghép thành một ảnh nếu kích thước nằm trong giới hạn an toàn.
-    if (totalHeight <= maxSafeHeight && finalWidth * totalHeight <= maxSafePixels) {
-      const finalCanvas = document.createElement("canvas");
-      finalCanvas.width = finalWidth;
-      finalCanvas.height = totalHeight;
-      const finalCtx = finalCanvas.getContext("2d");
-      let y = 0;
-      capturedChunks.forEach(canvas => {
-        finalCtx.drawImage(canvas, 0, y);
-        y += canvas.height;
-      });
-      finalCanvas.toBlob(blob => {
-        if (!blob) {
-          alert("Không tạo được ảnh cuối. Hãy thử giảm số dòng hiển thị.");
-          return;
-        }
-        downloadBlob(blob, filename);
-      }, "image/png");
-    } else {
-      // Bảng cực dài: tải từng phần để không vượt giới hạn Canvas trên mobile.
-      capturedChunks.forEach((canvas, index) => {
-        canvas.toBlob(blob => {
-          if (blob) {
-            const partName = filename.replace(/\.png$/i, `_phan_${index + 1}.png`);
-            downloadBlob(blob, partName);
-          }
-        }, "image/png");
-      });
-      alert(`Bảng quá dài để ghép thành một ảnh an toàn trên thiết bị này. Đang xuất ${capturedChunks.length} ảnh theo từng phần.`);
-    }
+      downloadBlob(blob, filename);
+    }, "image/png");
   } catch (error) {
     console.error("Capture table error:", error);
     alert("Chụp ảnh chưa thành công. Nếu bảng quá lớn, hãy lọc bớt dữ liệu rồi thử lại.");
