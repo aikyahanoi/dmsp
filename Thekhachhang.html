@@ -2805,28 +2805,97 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
       ? Math.min(1.25, window.devicePixelRatio || 1)
       : Math.min(2, window.devicePixelRatio || 1.5);
 
-    const canvas = await html2canvas(cloneWrap, {
-      backgroundColor: "#FFFFFF",
-      scale: captureScale,
-      useCORS: true,
-      logging: false,
-      width: captureWidth,
-      height: captureHeight,
-      windowWidth: Math.max(document.documentElement.clientWidth, captureWidth),
-      windowHeight: Math.max(document.documentElement.scrollHeight, captureHeight),
-      scrollX: 0,
-      scrollY: 0,
-      allowTaint: false,
-      foreignObjectRendering: false
-    });
-
-    canvas.toBlob(blob => {
-      if (!blob) {
-        alert("Không tạo được ảnh. Bảng có thể quá lớn; hãy thử lại.");
-        return;
+    // Chụp theo từng nhóm dòng để tránh canvas quá dài trên điện thoại.
+    const allRows = Array.from(clone.rows);
+    const headerRows = allRows.filter(row => row.closest("thead") || row.querySelector("th"));
+    const bodyRows = allRows.filter(row => !headerRows.includes(row));
+    const chunkSize = isMobileDevice ? 18 : 35;
+    const rowChunks = [];
+    if (bodyRows.length) {
+      for (let i = 0; i < bodyRows.length; i += chunkSize) {
+        rowChunks.push(bodyRows.slice(i, i + chunkSize));
       }
-      downloadBlob(blob, filename);
-    }, "image/png");
+    } else {
+      rowChunks.push([]);
+    }
+
+    const capturedChunks = [];
+    for (let chunkIndex = 0; chunkIndex < rowChunks.length; chunkIndex++) {
+      const chunkWrap = cloneWrap.cloneNode(false);
+      chunkWrap.style.cssText = cloneWrap.style.cssText;
+      chunkWrap.style.position = "absolute";
+      chunkWrap.style.left = "0";
+      chunkWrap.style.top = "0";
+      chunkWrap.style.visibility = "visible";
+
+      // Tiêu đề và metadata vẫn được đưa vào từng đoạn ảnh.
+      const chunkTitle = title.cloneNode(true);
+      chunkWrap.appendChild(chunkTitle);
+      if (metaText) chunkWrap.appendChild(cloneWrap.children[1].cloneNode(true));
+
+      const chunkTable = clone.cloneNode(false);
+      chunkTable.style.cssText = clone.style.cssText;
+      const headerClone = headerRows.map(row => row.cloneNode(true));
+      headerClone.forEach(row => chunkTable.appendChild(row));
+      rowChunks[chunkIndex].forEach(row => chunkTable.appendChild(row.cloneNode(true)));
+
+      chunkWrap.appendChild(chunkTable);
+      document.body.appendChild(chunkWrap);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+      const chunkCanvas = await html2canvas(chunkWrap, {
+        backgroundColor: "#FFFFFF",
+        scale: captureScale,
+        useCORS: true,
+        logging: false,
+        width: Math.ceil(chunkWrap.scrollWidth),
+        height: Math.ceil(chunkWrap.scrollHeight),
+        windowWidth: Math.max(document.documentElement.clientWidth, chunkWrap.scrollWidth),
+        windowHeight: Math.max(window.innerHeight, chunkWrap.scrollHeight),
+        scrollX: 0,
+        scrollY: 0,
+        allowTaint: false,
+        foreignObjectRendering: false
+      });
+      capturedChunks.push(chunkCanvas);
+      chunkWrap.remove();
+    }
+
+    const totalHeight = capturedChunks.reduce((sum, canvas) => sum + canvas.height, 0);
+    const finalWidth = Math.max(...capturedChunks.map(canvas => canvas.width));
+    const maxSafePixels = 45_000_000;
+    const maxSafeHeight = 16000;
+
+    // Ghép thành một ảnh nếu kích thước nằm trong giới hạn an toàn.
+    if (totalHeight <= maxSafeHeight && finalWidth * totalHeight <= maxSafePixels) {
+      const finalCanvas = document.createElement("canvas");
+      finalCanvas.width = finalWidth;
+      finalCanvas.height = totalHeight;
+      const finalCtx = finalCanvas.getContext("2d");
+      let y = 0;
+      capturedChunks.forEach(canvas => {
+        finalCtx.drawImage(canvas, 0, y);
+        y += canvas.height;
+      });
+      finalCanvas.toBlob(blob => {
+        if (!blob) {
+          alert("Không tạo được ảnh cuối. Hãy thử giảm số dòng hiển thị.");
+          return;
+        }
+        downloadBlob(blob, filename);
+      }, "image/png");
+    } else {
+      // Bảng cực dài: tải từng phần để không vượt giới hạn Canvas trên mobile.
+      capturedChunks.forEach((canvas, index) => {
+        canvas.toBlob(blob => {
+          if (blob) {
+            const partName = filename.replace(/\.png$/i, `_phan_${index + 1}.png`);
+            downloadBlob(blob, partName);
+          }
+        }, "image/png");
+      });
+      alert(`Bảng quá dài để ghép thành một ảnh an toàn trên thiết bị này. Đang xuất ${capturedChunks.length} ảnh theo từng phần.`);
+    }
   } catch (error) {
     console.error("Capture table error:", error);
     alert("Chụp ảnh chưa thành công. Nếu bảng quá lớn, hãy lọc bớt dữ liệu rồi thử lại.");
