@@ -2678,16 +2678,16 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
 
   const button = document.activeElement;
   if (button && button.tagName === "BUTTON") button.disabled = true;
+
   let cloneWrap = null;
 
   try {
     cloneWrap = document.createElement("div");
     cloneWrap.style.cssText = [
-      "position:absolute", "left:0", "top:0", "z-index:99999",
-      "background:#fff", "padding:18px", "width:auto",
+      "position:fixed", "left:-100000px", "top:0", "z-index:-1",
+      "background:#fff", "padding:18px", "width:max-content",
       "max-width:none", "overflow:visible", "color:#263746",
-      "font-family:Arial,sans-serif", "box-sizing:border-box",
-      "contain:layout style"
+      "font-family:Arial,sans-serif", "box-sizing:border-box"
     ].join(";");
 
     const title = document.createElement("div");
@@ -2703,28 +2703,13 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
     }
 
     const clone = sourceTable.cloneNode(true);
-    clone.style.width = "auto";
+    clone.style.width = "max-content";
     clone.style.minWidth = "0";
     clone.style.maxWidth = "none";
     clone.style.tableLayout = "auto";
     clone.style.borderCollapse = "collapse";
     clone.style.overflow = "visible";
 
-    // Reset layout-affecting styles copied from sticky/scrolling table on screen.
-    clone.querySelectorAll("th,td").forEach(cell => {
-      cell.style.position = "static";
-      cell.style.left = "auto";
-      cell.style.top = "auto";
-      cell.style.width = "auto";
-      cell.style.minWidth = "0";
-      cell.style.maxWidth = "none";
-      cell.style.maxHeight = "none";
-      cell.style.visibility = "visible";
-      cell.style.transform = "none";
-      cell.style.whiteSpace = "normal";
-      cell.style.overflow = "visible";
-      cell.style.boxSizing = "border-box";
-    });
     clone.querySelectorAll("*").forEach(el => {
       el.style.position = "static";
       el.style.left = "auto";
@@ -2733,31 +2718,84 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
       el.style.maxWidth = "none";
       el.style.visibility = "visible";
       el.style.transform = "none";
+      el.style.boxSizing = "border-box";
     });
 
     cloneWrap.appendChild(clone);
     document.body.appendChild(cloneWrap);
 
-    // Đợi font và layout ổn định, đặc biệt trên điện thoại.
-    if (document.fonts?.ready) await document.fonts.ready;
+    // Đo nội dung từng cột trên bản sao, không tác động bảng đang hiển thị.
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
-    // Lấy kích thước thực tế sau khi trình duyệt đã layout xong; không dùng
-    // scrollHeight của wrapper off-screen làm chiều cao ảnh (dễ thiếu dòng trên mobile).
-    const bounds = cloneWrap.getBoundingClientRect();
-    const captureWidth = Math.ceil(Math.max(bounds.width, cloneWrap.scrollWidth));
-    const captureHeight = Math.ceil(Math.max(bounds.height, cloneWrap.scrollHeight));
-    if (!captureWidth || !captureHeight) throw new Error("Kích thước bảng chụp không hợp lệ");
+    const rows = Array.from(clone.rows || []);
+    const columnCount = Math.max(0, ...rows.map(row => row.cells.length));
+    const canvasMeasure = document.createElement("canvas");
+    const ctx = canvasMeasure.getContext("2d");
+    const widths = Array(columnCount).fill(0);
+
+    rows.forEach(row => {
+      Array.from(row.cells).forEach((cell, index) => {
+        const style = getComputedStyle(cell);
+        ctx.font = style.font && style.font !== ""
+          ? style.font
+          : `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+
+        const text = (cell.innerText || cell.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        const textWidth = text
+          .split(" ")
+          .reduce((lineWidth, word) => Math.max(lineWidth, ctx.measureText(word).width), 0);
+
+        const padding = (parseFloat(style.paddingLeft) || 0) +
+                        (parseFloat(style.paddingRight) || 0);
+        const borders = (parseFloat(style.borderLeftWidth) || 0) +
+                        (parseFloat(style.borderRightWidth) || 0);
+        const contentWidth = Math.max(
+          ctx.measureText(text).width,
+          textWidth
+        ) + padding + borders + 4;
+
+        widths[index] = Math.max(widths[index], contentWidth);
+      });
+    });
+
+    // Giới hạn hợp lý cho cột tên để một nội dung quá dài không kéo giãn toàn ảnh.
+    const isDetail = clone.classList.contains("detail-table") ||
+                     sourceTable.classList.contains("detail-table");
+    const firstColumnMax = isDetail ? 360 : 420;
+
+    widths.forEach((width, index) => {
+      let fitted = Math.ceil(width);
+      if (index === 0) fitted = Math.min(Math.max(fitted, isDetail ? 150 : 220), firstColumnMax);
+      else fitted = Math.min(Math.max(fitted, 92), 210);
+
+      rows.forEach(row => {
+        const cell = row.cells[index];
+        if (!cell) return;
+        cell.style.width = `${fitted}px`;
+        cell.style.minWidth = `${fitted}px`;
+        cell.style.maxWidth = `${fitted}px`;
+        cell.style.whiteSpace = index === 0 ? "normal" : "nowrap";
+        cell.style.overflowWrap = index === 0 ? "anywhere" : "normal";
+      });
+    });
+
+    clone.style.width = "max-content";
+    cloneWrap.style.width = "max-content";
+
+    await new Promise(resolve => requestAnimationFrame(resolve));
 
     const canvas = await html2canvas(cloneWrap, {
       backgroundColor: "#FFFFFF",
       scale: Math.min(2, window.devicePixelRatio || 1.5),
       useCORS: true,
       logging: false,
-      width: captureWidth,
-      height: captureHeight,
-      windowWidth: Math.max(document.documentElement.clientWidth, captureWidth),
-      windowHeight: Math.max(window.innerHeight, captureHeight),
+      width: Math.ceil(Math.max(cloneWrap.getBoundingClientRect().width, cloneWrap.scrollWidth)),
+      height: Math.ceil(Math.max(cloneWrap.getBoundingClientRect().height, cloneWrap.scrollHeight)),
+      windowWidth: Math.max(document.documentElement.clientWidth, cloneWrap.scrollWidth),
+      windowHeight: Math.max(window.innerHeight, cloneWrap.scrollHeight),
       scrollX: 0,
       scrollY: 0
     });
