@@ -2683,11 +2683,14 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
 
   try {
     cloneWrap = document.createElement("div");
+    // Tránh vùng render nằm quá xa viewport trên trình duyệt mobile.
+    // Bản clone đặt ở đầu document, ngoài luồng nội dung và không làm nhảy trang.
     cloneWrap.style.cssText = [
-      "position:fixed", "left:-100000px", "top:0", "z-index:-1",
+      "position:absolute", "left:0", "top:0", "z-index:-1",
       "background:#fff", "padding:18px", "width:max-content",
       "max-width:none", "overflow:visible", "color:#263746",
-      "font-family:Arial,sans-serif", "box-sizing:border-box"
+      "font-family:Arial,sans-serif", "box-sizing:border-box",
+      "pointer-events:none"
     ].join(";");
 
     const title = document.createElement("div");
@@ -2787,15 +2790,34 @@ async function captureTable(tableSelector, filename, titleText, metaText = "") {
 
     await new Promise(resolve => requestAnimationFrame(resolve));
 
+    // Chờ font/layout ổn định, đặc biệt trên Android/iOS.
+    if (document.fonts && document.fonts.ready) {
+      await document.fonts.ready;
+    }
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    const captureWidth = Math.ceil(cloneWrap.scrollWidth || cloneWrap.getBoundingClientRect().width);
+    const captureHeight = Math.ceil(cloneWrap.scrollHeight || cloneWrap.getBoundingClientRect().height);
+    const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+                          window.matchMedia("(max-width: 768px)").matches;
+    // Giảm scale trên điện thoại để tránh giới hạn canvas/bộ nhớ, desktop vẫn giữ ảnh nét.
+    const captureScale = isMobileDevice
+      ? Math.min(1.25, window.devicePixelRatio || 1)
+      : Math.min(2, window.devicePixelRatio || 1.5);
+
     const canvas = await html2canvas(cloneWrap, {
       backgroundColor: "#FFFFFF",
-      scale: Math.min(2, window.devicePixelRatio || 1.5),
+      scale: captureScale,
       useCORS: true,
       logging: false,
-      width: cloneWrap.scrollWidth,
-      height: cloneWrap.scrollHeight,
-      windowWidth: Math.max(document.documentElement.clientWidth, cloneWrap.scrollWidth),
-      windowHeight: Math.max(window.innerHeight, cloneWrap.scrollHeight)
+      width: captureWidth,
+      height: captureHeight,
+      windowWidth: Math.max(document.documentElement.clientWidth, captureWidth),
+      windowHeight: Math.max(document.documentElement.scrollHeight, captureHeight),
+      scrollX: 0,
+      scrollY: 0,
+      allowTaint: false,
+      foreignObjectRendering: false
     });
 
     canvas.toBlob(blob => {
